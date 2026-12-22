@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { GeneratedComponent } from '../types';
 import { LivePreview } from './LivePreview';
 import { CodeView } from './CodeView';
@@ -14,7 +14,14 @@ interface ComponentCardProps {
 
 type Tab = 'preview' | 'code';
 
-export function ComponentCard({ component, onRemove, onRegenerate, isLoading, streaming = false }: ComponentCardProps) {
+// memo: 스트리밍 중 델타마다 App이 다시 렌더돼도 props가 같은 기존 카드는 다시 그리지 않는다.
+export const ComponentCard = memo(function ComponentCard({
+  component,
+  onRemove,
+  onRegenerate,
+  isLoading,
+  streaming = false,
+}: ComponentCardProps) {
   const [selectedTab, setActiveTab] = useState<Tab>('preview');
   const activeTab: Tab = streaming ? 'code' : selectedTab;
   const [previewKey, setPreviewKey] = useState(0);
@@ -90,4 +97,4 @@ export function ComponentCard({ component, onRemove, onRegenerate, isLoading, st
       </div>
     </article>
   );
-}
+});

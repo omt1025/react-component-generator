@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { usePersistentState } from './usePersistentState';
 import { parseComponents } from '../utils/parseComponents';
 import { parseStreamEvents } from '../utils/streamEvents';
-import type { GeneratedComponent, Provider } from '../types';
+import type { GeneratedComponent, Provider, StreamEvent } from '../types';
 
 interface StreamingState {
   prompt: string;
@@ -61,17 +61,13 @@ export function useComponentGenerator(): UseComponentGeneratorReturn {
       const decoder = new TextDecoder();
       let buffer = '';
       let code = '';
-      let finalCode: string | null = null;
+      // handle 클로저 안에서 대입하므로 TS가 null로 좁히지 않도록 단언한다.
+      let finalCode = null as string | null;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const parsed = parseStreamEvents(buffer);
-        buffer = parsed.rest;
-
-        for (const event of parsed.events) {
+      const handle = (events: StreamEvent[]) => {
+        // 취소된 요청이 이미 받아 둔 청크로 새 요청의 상태를 덮어쓰지 않게 한다.
+        if (controller.signal.aborted) return;
+        for (const event of events) {
           if (event.type === 'delta') {
             code += event.text;
             setStreaming({ prompt, code });
@@ -81,8 +77,26 @@ export function useComponentGenerator(): UseComponentGeneratorReturn {
             throw new Error(event.error);
           }
         }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseStreamEvents(buffer);
+          buffer = parsed.rest;
+          handle(parsed.events);
+        }
+        // 개행 없이 끝난 마지막 줄도 처리한다.
+        handle(parseStreamEvents(`${buffer}${decoder.decode()}\n`).events);
+      } finally {
+        // 에러 이벤트나 중단으로 빠져나온 경우 연결을 열어 두지 않는다.
+        await reader.cancel().catch(() => {});
       }
 
+      if (controller.signal.aborted) return;
       if (finalCode === null) {
         throw new Error('응답이 완료되기 전에 연결이 끊어졌습니다. 다시 시도해주세요.');
       }

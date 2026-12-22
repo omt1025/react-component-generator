@@ -4,16 +4,21 @@ import { useComponentGenerator } from './useComponentGenerator';
 
 const encoder = new TextEncoder();
 
-function controlledStream() {
+function controlledStream(onCancel?: () => void) {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const body = new ReadableStream<Uint8Array>({
     start(c) {
       controller = c;
     },
+    cancel() {
+      onCancel?.();
+    },
   });
   return {
     body,
     push: (line: object) => controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`)),
+    pushRaw: (text: string) => controller.enqueue(encoder.encode(text)),
+    pushBytes: (bytes: Uint8Array) => controller.enqueue(bytes),
     close: () => controller.close(),
   };
 }
@@ -183,6 +188,82 @@ describe('useComponentGenerator 스트리밍', () => {
     expect(result.current.components[0].prompt).toBe('두번째');
     expect(result.current.error).toBeNull();
     expect(result.current.isLoading).toBe(false);
+  });
+
+  it('개행 없이 끝난 마지막 done 이벤트도 처리한다', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream.body)));
+    const { result } = renderHook(() => useComponentGenerator());
+
+    act(() => {
+      void result.current.generate('버튼', 'key', 'google');
+    });
+    // 줄바꿈 없이 스트림이 끝나는 경우 (프록시가 마지막 개행을 자르는 상황)
+    stream.pushRaw(JSON.stringify({ type: 'done', code: 'render(<b/>)' }));
+    stream.close();
+
+    await waitFor(() => expect(result.current.components).toHaveLength(1));
+    expect(result.current.components[0].code).toBe('render(<b/>)');
+    expect(result.current.error).toBeNull();
+  });
+
+  it('줄 중간이나 한글 바이트 중간에서 청크가 쪼개져도 이어 붙인다', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream.body)));
+    const { result } = renderHook(() => useComponentGenerator());
+
+    act(() => {
+      void result.current.generate('버튼', 'key', 'google');
+    });
+    const bytes = encoder.encode(`${JSON.stringify({ type: 'done', code: '// 안녕하세요\nrender(<b/>)' })}\n`);
+    const cut = bytes.indexOf(0xec) + 1; // 한글 첫 글자 중간
+    stream.pushBytes(bytes.slice(0, cut));
+    stream.pushBytes(bytes.slice(cut));
+    stream.close();
+
+    await waitFor(() => expect(result.current.components).toHaveLength(1));
+    expect(result.current.components[0].code).toBe('// 안녕하세요\nrender(<b/>)');
+  });
+
+  it('error 이벤트를 받으면 스트림 읽기를 취소한다', async () => {
+    const onCancel = vi.fn();
+    const stream = controlledStream(onCancel);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream.body)));
+    const { result } = renderHook(() => useComponentGenerator());
+
+    act(() => {
+      void result.current.generate('버튼', 'key', 'google');
+    });
+    stream.push({ type: 'error', error: '실패' });
+
+    await waitFor(() => expect(result.current.error).toBe('실패'));
+    await waitFor(() => expect(onCancel).toHaveBeenCalled());
+  });
+
+  it('취소된 이전 요청이 뒤늦게 done을 받아도 컴포넌트를 추가하지 않는다', async () => {
+    const first = controlledStream();
+    const second = controlledStream();
+    const bodies = [first.body, second.body];
+    // abort가 이전 스트림을 끊어 주지 않는 상황: 이미 도착한 청크가 뒤늦게 처리될 수 있다.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(bodies.shift()!)));
+    const { result } = renderHook(() => useComponentGenerator());
+
+    act(() => {
+      void result.current.generate('첫번째', 'key', 'google');
+    });
+    act(() => {
+      void result.current.generate('두번째', 'key', 'google');
+    });
+
+    first.push({ type: 'delta', text: 'stale ' });
+    first.push({ type: 'done', code: 'render(<b>stale</b>)' });
+    first.close();
+    second.push({ type: 'done', code: 'render(<b>second</b>)' });
+    second.close();
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.components.map((c) => c.prompt)).toEqual(['두번째']);
+    expect(result.current.streaming).toBeNull();
   });
 
   it('done 없이 스트림이 끝나면 에러로 처리한다', async () => {

@@ -3,6 +3,15 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
 
+// react-live 대신 렌더 횟수를 세는 가짜 미리보기를 쓴다.
+const livePreviewRender = vi.hoisted(() => vi.fn());
+vi.mock('./components/LivePreview', () => ({
+  LivePreview: ({ code }: { code: string }) => {
+    livePreviewRender(code);
+    return <div data-testid="live-preview">{code}</div>;
+  },
+}));
+
 const encoder = new TextEncoder();
 
 function mockStreamingFetch() {
@@ -40,10 +49,50 @@ async function startGeneration() {
 describe('App 스트리밍 UX', () => {
   beforeEach(() => {
     localStorage.clear();
+    livePreviewRender.mockClear();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('스트리밍 중에는 미완성 코드로 미리보기를 렌더하지 않는다', async () => {
+    const stream = mockStreamingFetch();
+    await startGeneration();
+
+    stream.push({ type: 'delta', text: 'const Half = () => <di' });
+    await screen.findByText(/const Half/);
+
+    expect(screen.queryByTestId('live-preview')).not.toBeInTheDocument();
+    expect(livePreviewRender).not.toHaveBeenCalled();
+
+    stream.push({ type: 'done', code: 'render(<b>ok</b>)' });
+    stream.close();
+  });
+
+  it('델타가 도착해도 이미 만들어진 카드의 미리보기는 다시 렌더되지 않는다', async () => {
+    localStorage.setItem(
+      'rcg:components',
+      JSON.stringify([
+        { id: 'saved', prompt: '저장된 카드', code: 'render(<b>saved</b>)', createdAt: '2026-01-01T09:00:00.000Z' },
+      ]),
+    );
+    const stream = mockStreamingFetch();
+    await startGeneration();
+
+    stream.push({ type: 'delta', text: 'first ' });
+    await screen.findByText(/first/);
+    const rendersAfterFirstDelta = livePreviewRender.mock.calls.length;
+
+    stream.push({ type: 'delta', text: 'second ' });
+    await screen.findByText(/first second/);
+    stream.push({ type: 'delta', text: 'third' });
+    await screen.findByText(/first second third/);
+
+    expect(livePreviewRender.mock.calls.length).toBe(rendersAfterFirstDelta);
+
+    stream.push({ type: 'done', code: 'render(<b>ok</b>)' });
+    stream.close();
   });
 
   it('코드가 도착하면 코드 탭에 실시간으로 보여준다', async () => {
