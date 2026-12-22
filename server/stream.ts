@@ -111,3 +111,111 @@ export function finalizeStream(fullText: string, failure: string | null): Stream
   }
   return { type: 'done', code: ensureRenderCall(stripCodeFences(fullText)) };
 }
+
+const DEFAULT_MAX_BUFFER_LENGTH = 1_000_000;
+const STREAM_ERROR_MESSAGE = '스트림 처리 중 오류가 발생했습니다.';
+const BUFFER_OVERFLOW_MESSAGE = '모델 응답 형식이 올바르지 않습니다. 다시 시도해주세요.';
+
+/**
+ * 업스트림 SSE 본문을 클라이언트용 NDJSON 이벤트(delta/done/error) 스트림으로 변환한다.
+ *
+ * - pull 방식이라 소비자가 읽는 만큼만 업스트림을 읽는다 (backpressure).
+ * - 에러 문구는 고정 문자열이다. 요청 URL이나 에러 객체를 담지 않는다 (Google 키가 URL에 있다).
+ * - onClose는 정상 종료, 에러, 취소 중 어느 경우든 정확히 한 번 호출된다.
+ */
+export function toEventStream(
+  upstream: ReadableStream<Uint8Array>,
+  provider: 'anthropic' | 'google',
+  options: { onClose?: () => void; maxBufferLength?: number } = {},
+): ReadableStream<Uint8Array> {
+  const { onClose, maxBufferLength = DEFAULT_MAX_BUFFER_LENGTH } = options;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const reader = upstream.getReader();
+
+  let buffer = '';
+  let fullText = '';
+  let failure: string | null = null;
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    onClose?.();
+  };
+
+  // SSE 페이로드를 처리해 delta 이벤트로 바꾼다. 실패 사유는 failure에 모아 둔다.
+  const toDeltas = (payloads: string[]): StreamEvent[] => {
+    const events: StreamEvent[] = [];
+    for (const payload of payloads) {
+      let text: string | null;
+      if (provider === 'google') {
+        const delta = extractGoogleDelta(payload);
+        failure ??= delta.failure;
+        text = delta.text;
+      } else {
+        failure ??= detectAnthropicFailure(payload);
+        text = extractAnthropicDelta(payload);
+      }
+      if (text) {
+        fullText += text;
+        events.push({ type: 'delta', text });
+      }
+    }
+    return events;
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const send = (events: StreamEvent[]) => {
+        for (const event of events) controller.enqueue(encoder.encode(encodeStreamEvent(event)));
+      };
+
+      try {
+        // 큐에 아무것도 넣지 못한 채 반환하면 대기 중인 read()가 멈추므로, 이벤트가 생길 때까지 계속 읽는다.
+        while (true) {
+          const { done, value } = await reader.read();
+
+          if (done) {
+            const tail = toDeltas(parseSseData(`${buffer}\n\n`).payloads);
+            send([...tail, finalizeStream(fullText, failure)]);
+            controller.close();
+            close();
+            return;
+          }
+
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseSseData(buffer);
+          buffer = parsed.rest;
+
+          if (buffer.length > maxBufferLength) {
+            await reader.cancel().catch(() => {});
+            send([{ type: 'error', error: BUFFER_OVERFLOW_MESSAGE }]);
+            controller.close();
+            close();
+            return;
+          }
+
+          const events = toDeltas(parsed.payloads);
+          if (events.length > 0) {
+            send(events);
+            return;
+          }
+        }
+      } catch {
+        await reader.cancel().catch(() => {});
+        try {
+          send([{ type: 'error', error: STREAM_ERROR_MESSAGE }]);
+          controller.close();
+        } catch {
+          // 이미 닫히거나 취소된 스트림이면 무시한다.
+        }
+        close();
+      }
+    },
+    cancel(reason) {
+      close();
+      return reader.cancel(reason);
+    },
+  });
+}

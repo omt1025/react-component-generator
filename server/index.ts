@@ -1,14 +1,13 @@
 import { stripCodeFences, ensureRenderCall } from './generator';
 import { withModelFallback } from './fallback';
+import { toEventStream } from './stream';
 import {
-  parseSseData,
-  extractAnthropicDelta,
-  extractGoogleDelta,
-  detectAnthropicFailure,
-  finalizeStream,
-  encodeStreamEvent,
-  type StreamEvent,
-} from './stream';
+  parseGenerateRequest,
+  toErrorResponse,
+  createLimiter,
+  toConfigPayload,
+  type Provider,
+} from './request';
 
 // 우선순위 순서. 앞 모델이 실패하면 다음 모델로 폴백한다.
 const GOOGLE_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash'];
@@ -62,8 +61,6 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
-
-type Provider = 'anthropic' | 'google';
 
 const ENV_KEYS: Record<Provider, string | undefined> = {
   anthropic: process.env.ANTHROPIC_API_KEY,
@@ -146,8 +143,10 @@ async function callGoogle(prompt: string, apiKey: string): Promise<string> {
 
 
 // 스트리밍 경로는 업스트림 연결을 먼저 연 뒤(여기서 상태 코드 에러를 던진다) 본문을 흘려보낸다.
-async function openAnthropicStream(prompt: string, apiKey: string): Promise<Response> {
+// signal은 요청(req.signal)에 연결돼 있어, 클라이언트가 끊으면 업스트림 호출도 함께 취소된다.
+async function openAnthropicStream(prompt: string, apiKey: string, signal: AbortSignal): Promise<Response> {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
+    signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -164,15 +163,22 @@ async function openAnthropicStream(prompt: string, apiKey: string): Promise<Resp
   });
 
   if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(`Claude API error: ${response.status}`);
   }
   return response;
 }
 
-async function openGoogleStream(prompt: string, apiKey: string, model: string): Promise<Response> {
+async function openGoogleStream(
+  prompt: string,
+  apiKey: string,
+  model: string,
+  signal: AbortSignal,
+): Promise<Response> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
 
   const response = await fetch(url, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -183,90 +189,34 @@ async function openGoogleStream(prompt: string, apiKey: string, model: string): 
   });
 
   if (!response.ok || !response.body) {
+    // 폴백으로 다음 모델을 시도하기 전에 실패한 응답 본문을 정리한다.
+    await response.body?.cancel().catch(() => {});
     throw new Error(`Gemini API error: ${response.status}`);
   }
   return response;
 }
 
-function openUpstream(provider: Provider, prompt: string, apiKey: string): Promise<Response> {
+function openUpstream(
+  provider: Provider,
+  prompt: string,
+  apiKey: string,
+  signal: AbortSignal,
+): Promise<Response> {
   return provider === 'google'
-    ? withModelFallback(GOOGLE_MODELS, (model) => openGoogleStream(prompt, apiKey, model))
-    : openAnthropicStream(prompt, apiKey);
+    ? withModelFallback(GOOGLE_MODELS, (model) => openGoogleStream(prompt, apiKey, model, signal))
+    : openAnthropicStream(prompt, apiKey, signal);
 }
 
-// 업스트림 SSE를 NDJSON 이벤트(delta/done/error)로 변환한다.
-// 에러 메시지에는 요청 URL이나 에러 객체를 담지 않는다 (키가 URL에 포함됨).
-function toEventStream(upstream: Response, provider: Provider): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-  const reader = upstream.body!.getReader();
-  let cancelled = false;
+// 동시에 진행하는 스트림 수 상한. 서버 키로 호출이 몰리는 것을 막는다.
+const MAX_CONCURRENT_STREAMS = 10;
+const streamLimiter = createLimiter(MAX_CONCURRENT_STREAMS);
 
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      // 클라이언트가 중단한 뒤에는 enqueue/close가 던지므로 무시한다.
-      const send = (event: StreamEvent) => {
-        if (cancelled) return;
-        try {
-          controller.enqueue(encoder.encode(encodeStreamEvent(event)));
-        } catch {
-          cancelled = true;
-        }
-      };
-      let buffer = '';
-      let fullText = '';
-      let failure: string | null = null;
-
-      const handle = (payloads: string[]) => {
-        for (const payload of payloads) {
-          let text: string | null;
-          if (provider === 'google') {
-            const delta = extractGoogleDelta(payload);
-            failure ??= delta.failure;
-            text = delta.text;
-          } else {
-            failure ??= detectAnthropicFailure(payload);
-            text = extractAnthropicDelta(payload);
-          }
-          if (text) {
-            fullText += text;
-            send({ type: 'delta', text });
-          }
-        }
-      };
-
-      try {
-        while (!cancelled) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const parsed = parseSseData(buffer);
-          buffer = parsed.rest;
-          handle(parsed.payloads);
-        }
-        handle(parseSseData(`${buffer}\n\n`).payloads);
-        send(finalizeStream(fullText, failure));
-      } catch {
-        send({ type: 'error', error: '스트림 처리 중 오류가 발생했습니다.' });
-      } finally {
-        if (!cancelled) {
-          try {
-            controller.close();
-          } catch {
-            // 이미 닫힌 스트림이면 무시한다.
-          }
-        }
-      }
-    },
-    cancel() {
-      cancelled = true;
-      return reader.cancel();
-    },
-  });
-}
+// prompt 8000자(한글 포함)와 키 길이 상한을 넉넉히 덮는 크기. 그 이상의 본문은 읽기 전에 거절한다.
+const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
 const server = Bun.serve({
   port: 3002,
+  maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
   async fetch(req) {
     if (req.method === 'OPTIONS') {
       return new Response(null, { headers: CORS_HEADERS });
@@ -275,26 +225,29 @@ const server = Bun.serve({
     const url = new URL(req.url);
 
     if (req.method === 'GET' && url.pathname === '/api/config') {
-      return Response.json(
-        {
-          envKeys: {
-            anthropic: !!ENV_KEYS.anthropic,
-            google: !!ENV_KEYS.google,
-          },
-        },
-        { headers: CORS_HEADERS }
-      );
+      return Response.json(toConfigPayload(ENV_KEYS), { headers: CORS_HEADERS });
     }
 
     const isStream = url.pathname === '/api/generate/stream';
 
     if (req.method === 'POST' && (url.pathname === '/api/generate' || isStream)) {
+      let releaseSlot: (() => void) | null = null;
       try {
-        const { prompt, apiKey, provider = 'anthropic' } = (await req.json()) as {
-          prompt: string;
-          apiKey?: string;
-          provider?: Provider;
-        };
+        let body: unknown;
+        try {
+          body = await req.json();
+        } catch {
+          return Response.json(
+            { error: '요청 본문이 올바른 JSON이 아닙니다.' },
+            { status: 400, headers: CORS_HEADERS }
+          );
+        }
+
+        const parsed = parseGenerateRequest(body);
+        if (!parsed.ok) {
+          return Response.json({ error: parsed.error }, { status: 400, headers: CORS_HEADERS });
+        }
+        const { prompt, apiKey, provider } = parsed.value;
 
         const resolvedKey = resolveApiKey(provider, apiKey);
 
@@ -313,15 +266,29 @@ const server = Bun.serve({
         }
 
         if (isStream) {
+          releaseSlot = streamLimiter.tryAcquire();
+          if (!releaseSlot) {
+            return Response.json(
+              { error: '동시에 생성 중인 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
+              { status: 429, headers: CORS_HEADERS }
+            );
+          }
+
           // 업스트림 연결 실패는 아래 catch가 일반 JSON 에러로 매핑한다.
-          const upstream = await openUpstream(provider, prompt, resolvedKey);
-          return new Response(toEventStream(upstream, provider), {
+          const upstream = await openUpstream(provider, prompt, resolvedKey, req.signal);
+          const slot = releaseSlot;
+          // 슬롯 반환은 스트림 종료(onClose)가 기본이고, 연결이 끊긴 경우를 위해 abort도 한 번 더 구독한다.
+          // 반환 함수는 여러 번 불려도 한 번만 반환한다.
+          req.signal.addEventListener('abort', slot, { once: true });
+          const response = new Response(toEventStream(upstream.body!, provider, { onClose: slot }), {
             headers: {
               ...CORS_HEADERS,
               'Content-Type': 'application/x-ndjson; charset=utf-8',
               'Cache-Control': 'no-cache',
             },
           });
+          releaseSlot = null; // 응답 생성까지 성공했으므로 catch가 다시 반환하지 않게 한다.
+          return response;
         }
 
         const text =
@@ -333,26 +300,9 @@ const server = Bun.serve({
 
         return Response.json({ code }, { headers: CORS_HEADERS });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unknown error';
-
-        if (message.includes('503')) {
-          return Response.json(
-            { error: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.' },
-            { status: 503, headers: CORS_HEADERS }
-          );
-        }
-
-        if (message.includes('429')) {
-          return Response.json(
-            { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-
-        return Response.json(
-          { error: message },
-          { status: 500, headers: CORS_HEADERS }
-        );
+        releaseSlot?.();
+        const { status, error } = toErrorResponse(err instanceof Error ? err.message : '');
+        return Response.json({ error }, { status, headers: CORS_HEADERS });
       }
     }
 
