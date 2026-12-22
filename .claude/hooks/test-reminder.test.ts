@@ -42,6 +42,16 @@ describe('findMissingTestWarning', () => {
     expect(findMissingTestWarning('/proj/src/test/setup.ts', ROOT, none)).toBeNull()
   })
 
+  it('드라이브 문자 대소문자가 달라도 src 아래 파일로 인식한다', () => {
+    const warning = findMissingTestWarning('c:/Users/me/proj/src/utils/foo.ts', 'C:/Users/me/proj', none)
+    expect(warning).toContain('src/utils/foo.ts')
+  })
+
+  it('대소문자가 달라도 같은 이름의 테스트가 있으면 경고하지 않는다', () => {
+    const exists = (p: string) => p === 'c:/Users/me/proj/src/utils/foo.test.ts'
+    expect(findMissingTestWarning('c:/Users/me/proj/src/utils/foo.ts', 'C:/Users/me/proj', exists)).toBeNull()
+  })
+
   it('윈도우 경로 구분자도 처리한다', () => {
     const warning = findMissingTestWarning('C:\\proj\\src\\utils\\foo.ts', 'C:\\proj', none)
     expect(warning).toContain('src/utils/foo.ts')

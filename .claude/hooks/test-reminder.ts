@@ -8,7 +8,8 @@ export function findMissingTestWarning(
   const file = toPosix(filePath)
   const root = toPosix(projectDir).replace(/\/$/, '')
 
-  if (!file.startsWith(`${root}/src/`)) return null
+  // Windows는 경로 대소문자(특히 드라이브 문자)가 달라질 수 있어 비교만 소문자로 한다.
+  if (!file.toLowerCase().startsWith(`${root.toLowerCase()}/src/`)) return null
   const relative = file.slice(root.length + 1)
 
   if (relative.startsWith('src/test/')) return null
