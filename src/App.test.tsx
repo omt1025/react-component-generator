@@ -10,7 +10,7 @@ function mockFetch() {
       if (url === '/api/config') {
         return Response.json({ envKeys: { anthropic: false, google: false } });
       }
-      return Response.json({ code: 'render(<b>ok</b>)' });
+      return new Response('{"type":"done","code":"render(<b>ok</b>)"}\n');
     }),
   );
 }
