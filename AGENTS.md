@@ -28,6 +28,7 @@
 - 포트 3002는 `server/index.ts:139`와 `vite.config.ts:11` 두 곳에 하드코딩돼 있다. 바꿀 때는 둘 다 수정한다.
 - 프론트엔드에서는 `/api/...` 상대 경로만 사용한다 (`src/App.tsx`, `src/hooks/useComponentGenerator.ts:23`). 호스트나 포트를 직접 쓰지 마라. Vite 프록시에 의존한다.
 - 새 로직은 부수효과 없는 순수 함수로 별도 파일에 두고 테스트를 붙여라. 테스트가 있는 영역은 `server/generator.ts`, `server/fallback.ts`, `src/components/PromptInput.tsx`다. `server/index.ts`, 훅, 카드/미리보기 컴포넌트에는 테스트가 없으므로 수정 시 직접 동작을 확인한다.
+- 코드를 생성·수정하는 작업을 끝내면 완료 보고 전에 `evaluator` 서브 에이전트(`.claude/agents/evaluator.md`)를 호출한다. 변경 파일 경로와 작업 목표를 프롬프트에 넘기고, 지적된 결함은 검증해서 고치거나 반박 근거를 보고에 남긴다. 문서·설정만 바꾼 경우는 생략할 수 있다.
 - 세부 규칙은 하위 파일을 따른다. 내용을 이 파일에 반복하지 않는다.
 
 ## Project Context
