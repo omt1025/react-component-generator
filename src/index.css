@@ -1,0 +1,81 @@
+/* Galmuri (SIL OFL) — 사용하는 굵기만 woff2로 불러옵니다 */
+@font-face {
+  font-family: Galmuri11;
+  font-weight: 400;
+  font-display: swap;
+  src: url('galmuri/dist/Galmuri11.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: Galmuri11;
+  font-weight: 700;
+  font-display: swap;
+  src: url('galmuri/dist/Galmuri11-Bold.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: GalmuriMono11;
+  font-weight: 400;
+  font-display: swap;
+  src: url('galmuri/dist/GalmuriMono11.woff2') format('woff2');
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+  font-synthesis: none;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+  --desktop: #2f8f94;
+  --desktop-dot: #277a7f;
+  --platinum: #d3d5db;
+  --platinum-deep: #aeb1ba;
+  --paper: #fbfbf7;
+  --ink: #14141c;
+  --ink-soft: #4a4c5a;
+  --blue: #2f3bd0;
+  --yellow: #ffcf3d;
+  --red: #d8402f;
+  --green: #1f8a4c;
+  --font-ui: Galmuri11, 'Malgun Gothic', system-ui, sans-serif;
+  --font-mono: GalmuriMono11, Galmuri11, Consolas, monospace;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--desktop);
+  background-image: radial-gradient(var(--desktop-dot) 1px, transparent 1.5px);
+  background-size: 4px 4px;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--ink);
+  color: var(--paper);
+}
