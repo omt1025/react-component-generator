@@ -12,6 +12,7 @@ Bun으로 실행되는 AI API 프록시. 프롬프트를 Anthropic/Google에 전
 ## Implementation Patterns
 
 - `index.ts`는 import 시점에 `Bun.serve`를 실행한다 (`:138`). 테스트에서 import하면 3002 포트 서버가 뜬다. 테스트가 필요한 로직은 `generator.ts`, `fallback.ts`처럼 부수효과 없는 모듈로 분리하고 `*.test.ts`를 옆에 둔다 (`generator.ts:1-2`에 같은 의도가 명시돼 있다).
+- 스트리밍은 `/api/generate/stream`이 담당한다. 업스트림 연결을 먼저 열어 상태 코드 에러는 일반 JSON 에러로 돌려주고, 연결 이후에는 `toEventStream`이 SSE를 NDJSON 이벤트로 변환한다. 종료 판정(잘림, 중간 error, 빈 응답, 정규화)은 `stream.ts`의 순수 함수(`finalizeStream` 등)에 두고 테스트한다. `toEventStream` 자체는 `index.ts`에 있어 테스트가 없으므로 수정 시 직접 동작을 확인한다. Google 모델 폴백은 연결 시점에만 적용되고 스트림 도중 실패에는 적용되지 않는다.
 - 모든 응답에 `CORS_HEADERS`를 붙인다. 새 응답을 추가할 때 빠뜨리지 마라 (`index.ts:51-55`).
 - Google 모델 폴백 순서는 `GOOGLE_MODELS` 배열이 정의한다 (`index.ts:5`).
 

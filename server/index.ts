@@ -1,5 +1,14 @@
 import { stripCodeFences, ensureRenderCall } from './generator';
 import { withModelFallback } from './fallback';
+import {
+  parseSseData,
+  extractAnthropicDelta,
+  extractGoogleDelta,
+  detectAnthropicFailure,
+  finalizeStream,
+  encodeStreamEvent,
+  type StreamEvent,
+} from './stream';
 
 // 우선순위 순서. 앞 모델이 실패하면 다음 모델로 폴백한다.
 const GOOGLE_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash'];
@@ -135,6 +144,127 @@ async function callGoogle(prompt: string, apiKey: string): Promise<string> {
   return withModelFallback(GOOGLE_MODELS, (model) => callGoogleModel(prompt, apiKey, model));
 }
 
+
+// 스트리밍 경로는 업스트림 연결을 먼저 연 뒤(여기서 상태 코드 에러를 던진다) 본문을 흘려보낸다.
+async function openAnthropicStream(prompt: string, apiKey: string): Promise<Response> {
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 4096,
+      stream: true,
+      system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+    }),
+  });
+
+  if (!response.ok || !response.body) {
+    throw new Error(`Claude API error: ${response.status}`);
+  }
+  return response;
+}
+
+async function openGoogleStream(prompt: string, apiKey: string, model: string): Promise<Response> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { maxOutputTokens: 8192 },
+    }),
+  });
+
+  if (!response.ok || !response.body) {
+    throw new Error(`Gemini API error: ${response.status}`);
+  }
+  return response;
+}
+
+function openUpstream(provider: Provider, prompt: string, apiKey: string): Promise<Response> {
+  return provider === 'google'
+    ? withModelFallback(GOOGLE_MODELS, (model) => openGoogleStream(prompt, apiKey, model))
+    : openAnthropicStream(prompt, apiKey);
+}
+
+// 업스트림 SSE를 NDJSON 이벤트(delta/done/error)로 변환한다.
+// 에러 메시지에는 요청 URL이나 에러 객체를 담지 않는다 (키가 URL에 포함됨).
+function toEventStream(upstream: Response, provider: Provider): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const reader = upstream.body!.getReader();
+  let cancelled = false;
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      // 클라이언트가 중단한 뒤에는 enqueue/close가 던지므로 무시한다.
+      const send = (event: StreamEvent) => {
+        if (cancelled) return;
+        try {
+          controller.enqueue(encoder.encode(encodeStreamEvent(event)));
+        } catch {
+          cancelled = true;
+        }
+      };
+      let buffer = '';
+      let fullText = '';
+      let failure: string | null = null;
+
+      const handle = (payloads: string[]) => {
+        for (const payload of payloads) {
+          let text: string | null;
+          if (provider === 'google') {
+            const delta = extractGoogleDelta(payload);
+            failure ??= delta.failure;
+            text = delta.text;
+          } else {
+            failure ??= detectAnthropicFailure(payload);
+            text = extractAnthropicDelta(payload);
+          }
+          if (text) {
+            fullText += text;
+            send({ type: 'delta', text });
+          }
+        }
+      };
+
+      try {
+        while (!cancelled) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseSseData(buffer);
+          buffer = parsed.rest;
+          handle(parsed.payloads);
+        }
+        handle(parseSseData(`${buffer}\n\n`).payloads);
+        send(finalizeStream(fullText, failure));
+      } catch {
+        send({ type: 'error', error: '스트림 처리 중 오류가 발생했습니다.' });
+      } finally {
+        if (!cancelled) {
+          try {
+            controller.close();
+          } catch {
+            // 이미 닫힌 스트림이면 무시한다.
+          }
+        }
+      }
+    },
+    cancel() {
+      cancelled = true;
+      return reader.cancel();
+    },
+  });
+}
+
 const server = Bun.serve({
   port: 3002,
   async fetch(req) {
@@ -156,7 +286,9 @@ const server = Bun.serve({
       );
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/generate') {
+    const isStream = url.pathname === '/api/generate/stream';
+
+    if (req.method === 'POST' && (url.pathname === '/api/generate' || isStream)) {
       try {
         const { prompt, apiKey, provider = 'anthropic' } = (await req.json()) as {
           prompt: string;
@@ -178,6 +310,18 @@ const server = Bun.serve({
             { error: 'Prompt is required' },
             { status: 400, headers: CORS_HEADERS }
           );
+        }
+
+        if (isStream) {
+          // 업스트림 연결 실패는 아래 catch가 일반 JSON 에러로 매핑한다.
+          const upstream = await openUpstream(provider, prompt, resolvedKey);
+          return new Response(toEventStream(upstream, provider), {
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/x-ndjson; charset=utf-8',
+              'Cache-Control': 'no-cache',
+            },
+          });
         }
 
         const text =
