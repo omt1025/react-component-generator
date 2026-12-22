@@ -305,6 +305,7 @@
   font-weight: 700;
 }
 
+.prompt-history,
 .prompt-examples {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -602,6 +603,7 @@
     grid-template-columns: 1fr;
   }
 
+  .prompt-history,
   .prompt-examples {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -620,6 +622,7 @@
     padding: 14px;
   }
 
+  .prompt-history,
   .prompt-examples {
     grid-template-columns: 1fr;
   }
