@@ -29,7 +29,7 @@ function App() {
     anthropic: false,
     google: false,
   });
-  const { components, isLoading, error, generate, removeComponent, clearAll } =
+  const { components, streaming, isLoading, error, generate, removeComponent, clearAll } =
     useComponentGenerator();
 
   useEffect(() => {
@@ -171,7 +171,7 @@ function App() {
             </div>
           )}
 
-          {isLoading && (
+          {isLoading && !streaming?.code && (
             <div className="win loading-card" role="status">
               <div className="win-title">
                 <h2>생성 중</h2>
@@ -184,6 +184,21 @@ function App() {
           )}
 
           <div className="results-grid">
+            {streaming?.code && (
+              <ComponentCard
+                key="streaming"
+                component={{
+                  id: 'streaming',
+                  prompt: streaming.prompt,
+                  code: streaming.code,
+                  createdAt: new Date(),
+                }}
+                onRemove={removeComponent}
+                onRegenerate={handleGenerate}
+                isLoading={isLoading}
+                streaming
+              />
+            )}
             {components.map((component) => (
               <ComponentCard
                 key={component.id}

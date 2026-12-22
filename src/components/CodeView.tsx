@@ -1,11 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface CodeViewProps {
   code: string;
+  /** true면 코드가 늘어날 때마다 맨 아래로 스크롤한다 (스트리밍 중 사용). */
+  follow?: boolean;
 }
 
-export function CodeView({ code }: CodeViewProps) {
+export function CodeView({ code, follow = false }: CodeViewProps) {
   const [copied, setCopied] = useState(false);
+  const blockRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (follow && blockRef.current) {
+      blockRef.current.scrollTop = blockRef.current.scrollHeight;
+    }
+  }, [code, follow]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
@@ -21,7 +30,7 @@ export function CodeView({ code }: CodeViewProps) {
           {copied ? '복사됨!' : '복사'}
         </button>
       </div>
-      <pre className="code-block">
+      <pre className="code-block" ref={blockRef}>
         <code>{code}</code>
       </pre>
     </div>

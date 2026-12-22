@@ -499,6 +499,11 @@
   color: var(--ink-soft);
 }
 
+.card-time--streaming {
+  color: var(--blue);
+  font-weight: 700;
+}
+
 .card-actions {
   display: flex;
   flex: 0 0 auto;
@@ -586,9 +591,10 @@
 
 .code-block {
   min-height: 320px;
+  max-height: 480px;
   margin: 0;
   padding: 20px;
-  overflow-x: auto;
+  overflow: auto;
   background: var(--ink);
   color: #e9e9df;
   font-family: var(--font-mono);
