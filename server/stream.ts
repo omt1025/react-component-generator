@@ -90,8 +90,12 @@ export function detectAnthropicFailure(data: string): string | null {
   } | null;
 
   if (event?.type === 'error') return UPSTREAM_ERROR_MESSAGE;
-  if (event?.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') {
-    return TRUNCATED_MESSAGE;
+
+  const stopReason = event?.type === 'message_delta' ? event.delta?.stop_reason : null;
+  if (stopReason === 'max_tokens') return TRUNCATED_MESSAGE;
+  // end_turn, stop_sequence 외의 종료(refusal, pause_turn 등)는 코드가 온전하지 않다고 본다.
+  if (stopReason && stopReason !== 'end_turn' && stopReason !== 'stop_sequence') {
+    return UPSTREAM_ERROR_MESSAGE;
   }
   return null;
 }

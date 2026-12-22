@@ -105,6 +105,26 @@ describe('detectAnthropicFailure', () => {
     expect(detectAnthropicFailure(data)).toBeNull();
   });
 
+  it('stop_reason이 stop_sequence면 null을 반환한다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'stop_sequence' } });
+    expect(detectAnthropicFailure(data)).toBeNull();
+  });
+
+  it('stop_reason이 refusal이면 실패를 반환한다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    expect(detectAnthropicFailure(data)).not.toBeNull();
+  });
+
+  it('stop_reason이 pause_turn이면 실패를 반환한다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'pause_turn' } });
+    expect(detectAnthropicFailure(data)).not.toBeNull();
+  });
+
+  it('stop_reason이 아직 null인 message_delta는 실패가 아니다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: null } });
+    expect(detectAnthropicFailure(data)).toBeNull();
+  });
+
   it('스트림 중간 error 이벤트는 실패로 반환한다', () => {
     const data = JSON.stringify({ type: 'error', error: { type: 'overloaded_error' } });
     expect(detectAnthropicFailure(data)).not.toBeNull();
